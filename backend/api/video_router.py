@@ -8,8 +8,13 @@ import time
 import joblib
 import tensorflow as tf
 import mediapipe as mp
+from jose import JWTError, jwt
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
+
+import models
+from api.auth_router import ALGORITHM, SECRET_KEY
+from core.database import SessionLocal
 from core.pose_rules import PushUpAnalyzer
 
 router = APIRouter()
@@ -45,10 +50,108 @@ except Exception as e:
 
 SEQ_LENGTH = 60
 
+
+def normalize_exercise_name(exercise: str) -> str:
+    normalized = str(exercise or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if normalized == "pushup":
+        return "push_up"
+    return normalized
+
+
+def get_accuracy_score(prediction, exercise_name: str) -> float:
+    """encoder.classes_에서 <exercise>_correct 확률을 찾아 0~100 점수로 변환한다."""
+    if encoder is None:
+        return 0.0
+
+    classes = getattr(encoder, "classes_", None)
+    if classes is None:
+        return 0.0
+
+    probabilities = np.asarray(prediction).reshape(-1)
+    target_label = f"{normalize_exercise_name(exercise_name)}_correct"
+
+    for class_idx, class_name in enumerate(classes):
+        normalized_class = str(class_name).strip().lower().replace(" ", "_").replace("-", "_")
+        if normalized_class == target_label:
+            if class_idx >= len(probabilities):
+                break
+            score = float(probabilities[class_idx]) * 100.0
+            return round(max(0.0, min(100.0, score)), 2)
+
+    return 0.0
+
+
+def get_user_id_from_websocket(websocket: WebSocket, db) -> int | None:
+    token = websocket.query_params.get("token") or websocket.query_params.get("access_token")
+    if not token:
+        authorization = websocket.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer "):
+            token = authorization.split(None, 1)[1].strip()
+
+    if not token:
+        return None
+
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        user_id = int(payload.get("sub"))
+    except (JWTError, TypeError, ValueError):
+        return None
+
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    return user.id if user is not None else None
+
+
+def save_workout_session(db, user_id: int, exercise_type: str, completed_reps: list[dict]) -> None:
+    if not completed_reps:
+        return
+
+    try:
+        success_reps = sum(1 for rep in completed_reps if rep["status"] == "count_success")
+        avg_accuracy = round(
+            sum(float(rep["accuracy_score"]) for rep in completed_reps) / len(completed_reps),
+            2,
+        )
+
+        session = models.WorkoutSession(
+            user_id=user_id,
+            exercise_type=exercise_type,
+            total_reps=len(completed_reps),
+            success_reps=success_reps,
+            avg_accuracy=avg_accuracy,
+        )
+        db.add(session)
+        db.flush()
+
+        for rep in completed_reps:
+            db.add(models.WorkoutRep(
+                session_id=session.id,
+                rep_number=rep["rep_number"],
+                status=rep["status"],
+                accuracy_score=rep["accuracy_score"],
+                errors=rep.get("errors"),
+            ))
+
+        db.commit()
+        print(f"✅ 운동 세션 저장 완료: reps={len(completed_reps)}, success={success_reps}, avg={avg_accuracy:.2f}")
+    except Exception as exc:
+        db.rollback()
+        print(f"⚠️ 운동 세션 저장 실패, 롤백 완료: {exc}")
+
+
 @router.websocket("/ws/video")
 async def websocket_video_endpoint(websocket: WebSocket):
     await websocket.accept()
+    db = SessionLocal()
+    user_id = get_user_id_from_websocket(websocket, db)
+    if user_id is None:
+        await websocket.close(code=1008, reason="Invalid or missing authentication token")
+        db.close()
+        return
+
     push_up_analyzer = PushUpAnalyzer()
+    completed_reps: list[dict] = []
+    completed_rep_numbers: set[int] = set()
+    session_exercise_type = "push_up"
     print("✅ 핸드폰 앱과 실시간 연결 성공!")
 
     try:
@@ -210,19 +313,38 @@ async def websocket_video_endpoint(websocket: WebSocket):
             if not is_push_up:
                 continue
 
-            exercise_name = exercise.replace("-", "_").replace(" ", "_")
+            exercise_name = normalize_exercise_name(exercise)
             if exercise_name not in {"", "push_up", "pushup"}:
                 continue
+
+            session_exercise_type = exercise_name or "push_up"
+            if session_exercise_type == "pushup":
+                session_exercise_type = "push_up"
 
             if landmark_sequence:
                 rule_result = push_up_analyzer.evaluate_sequence(landmark_sequence, rep_number=rep_number)
 
                 if rule_result and rule_result.get("status") in {"error", "count_success"}:
-                    await websocket.send_text(json.dumps(rule_result))
+                    accuracy_score = get_accuracy_score(prediction, session_exercise_type)
+                    rule_result["accuracy_score"] = accuracy_score
 
-                # TODO: DB 적재
+                    if rep_number not in completed_rep_numbers:
+                        completed_rep_numbers.add(rep_number)
+                        completed_reps.append({
+                            "rep_number": rep_number,
+                            "status": rule_result["status"],
+                            "accuracy_score": accuracy_score,
+                            "errors": rule_result.get("errors"),
+                        })
+
+                    await websocket.send_text(json.dumps(rule_result))
 
     except WebSocketDisconnect:
         print("❌ 핸드폰 앱과의 연결 종료")
     except Exception as e:
         print(f"❌ 서버 에러: {e}")
+    finally:
+        try:
+            save_workout_session(db, user_id, session_exercise_type, completed_reps)
+        finally:
+            db.close()
