@@ -161,9 +161,7 @@ class PushUpAnalyzer:
                     "rep_number": current_rep,
                     }
 
-        
 
-        # TODO: elbow_angle이 90 < elbow_angle < 150 정의하기 (반환값: {"status": "in_progress", ...})
         if elbow_angle >= 150:
             if self._down_completed:
                 self._down_completed = False
@@ -183,13 +181,13 @@ class PushUpAnalyzer:
                       "rep_number": current_rep,
                       }
 
-            if self._ready_for_exercise:
-                return {
-                      "status": "in_progress",
-                      "error_code": None,
-                      "message": "운동 진행중입니다",
-                      "rep_number": current_rep,
-                      }
+            
+            return {
+                    "status": "in_progress",
+                    "error_code": None,
+                    "message": "운동 진행중입니다",
+                    "rep_number": current_rep,
+                    }
 
 
     def evaluate_sequence(self, landmarks_sequence: list, rep_number: int = 1):

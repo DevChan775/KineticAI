@@ -497,6 +497,7 @@
           updateStatus(false);
         };
 
+        // TODO: 일단 프론트에서 백엔드로만 운동 이미지) 보내기 
         socket.onmessage = (event) => {
           try {
             const result = JSON.parse(event.data);

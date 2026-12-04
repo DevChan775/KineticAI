@@ -40,6 +40,7 @@ detector = vision.PoseLandmarker.create_from_options(options)
 model = None
 scaler = None
 encoder = None
+
 try:
     model = tf.keras.models.load_model(os.path.join(CORE_DIR, "kinetic_lstm_model.keras"))
     scaler = joblib.load(os.path.join(CORE_DIR, "scaler.pkl"))
@@ -50,7 +51,6 @@ except Exception as e:
 
 SEQ_LENGTH = 60
 
-
 def normalize_exercise_name(exercise: str) -> str:
     normalized = str(exercise or "").strip().lower().replace("-", "_").replace(" ", "_")
     if normalized == "pushup":
@@ -59,7 +59,9 @@ def normalize_exercise_name(exercise: str) -> str:
 
 
 def get_accuracy_score(prediction, exercise_name: str) -> float:
-    """encoder.classes_에서 <exercise>_correct 확률을 찾아 0~100 점수로 변환한다."""
+    """encoder.classes_에서 exercise_correct 확률을 찾아 0~100 점수로 변환한다."""
+    # TODO: 조건부 이진 분류(Sigmoid) + 종목 원-핫 인코딩(Late Fusion) 기반으로 수정할 예정
+    #       따라서 아래 코드는 운동 종목을 선택한다는 것을 바탕으로 코드가 수정되어야함
     if encoder is None:
         return 0.0
 
@@ -82,6 +84,9 @@ def get_accuracy_score(prediction, exercise_name: str) -> float:
 
 
 def get_user_id_from_websocket(websocket: WebSocket, db) -> int | None:
+    """
+    웹소켓 연결에서 JWT 토큰을 추출하고, 디코딩하여 사용자 ID를 반환한다
+    """
     token = websocket.query_params.get("token") or websocket.query_params.get("access_token")
     if not token:
         authorization = websocket.headers.get("authorization", "")
@@ -102,10 +107,14 @@ def get_user_id_from_websocket(websocket: WebSocket, db) -> int | None:
 
 
 def save_workout_session(db, user_id: int, exercise_type: str, completed_reps: list[dict]) -> None:
+    """
+    완료된 운동 세션을 DB에 저장한다
+    """
     if not completed_reps:
         return
 
     try:
+        # TODO: count_success 아니라도 count 값 올리기
         success_reps = sum(1 for rep in completed_reps if rep["status"] == "count_success")
         avg_accuracy = round(
             sum(float(rep["accuracy_score"]) for rep in completed_reps) / len(completed_reps),
@@ -296,9 +305,11 @@ async def websocket_video_endpoint(websocket: WebSocket):
             class_idx = int(np.argmax(prediction))
             max_prob = float(np.max(prediction))
 
+            # TODO: max_prob가 낮아도 확률 추출
             if max_prob < 0.50:
                 continue
 
+            # TODO: LSTM 모델을 5개의 운동종목으로 분리 후 수정
             predicted_label = str(encoder.inverse_transform([class_idx])[0]).strip()
             normalized_name = predicted_label.lower().replace(" ", "_").replace("-", "_")
             if normalized_name.endswith("_correct") or normalized_name.endswith("_incorrect"):
