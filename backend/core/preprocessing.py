@@ -49,7 +49,7 @@ def normalize_skeleton(keypoints: SkeletonInput) -> np.ndarray:
     padding_mask = np.all(batch_array == 0.0, axis=-1)
     finite_mask = np.all(np.isfinite(batch_array), axis=-1)
 
-    left_hip = coordinates[..., 11, :]
+    left_hip = coordinates[..., 11, :]  
     right_hip = coordinates[..., 12, :]
     pelvis_center = (left_hip + right_hip) * np.float32(0.5)
 

@@ -1,84 +1,127 @@
 import os
 import pandas as pd
 import numpy as np
-from keras.models import Sequential
-from keras.layers import LSTM, Dense, Dropout, Masking
+from keras.models import Model
+from keras.layers import Input, LSTM, Dense, Dropout, Masking, Concatenate
 from keras.preprocessing.sequence import pad_sequences
 from keras.utils import to_categorical
 from keras.optimizers import Adam
 from keras.callbacks import EarlyStopping, ModelCheckpoint
-from sklearn.preprocessing import LabelEncoder, MinMaxScaler
+from sklearn.preprocessing import LabelEncoder
 from sklearn.model_selection import train_test_split
-import joblib 
+import joblib
 
-# 파일 경로 설정    
+try:
+    from .preprocessing import normalize_skeleton
+except ImportError:
+    from preprocessing import normalize_skeleton
+
+# 파일 경로 설정
 BASE_DIR = os.path.dirname(__file__)
 CSV_PATH = os.path.join(BASE_DIR, "exercise_dataset.csv")
-MODEL_PATH = os.path.join(BASE_DIR, "kinetic_lstm_model.keras")
+MODEL_PATH = os.path.join(BASE_DIR, "conditioned_lstm.keras")
 
-print("🚀 CSV 데이터를 읽어와 LSTM 학습 준비를 시작합니다...")
+print("🚀 CSV 데이터를 읽어와 조건부 이진 분류 학습 준비를 시작합니다...")
 
 # 1. 데이터 불러오기 및 그룹화
-df = pd.read_csv(CSV_PATH)
-df['seq_id'] = df['file_name'] + "_" + df['view_name']
-df['target_class'] = df['exercise'] + "_" + df['label'].astype(str)
+try:
+    df = pd.read_csv(CSV_PATH)
+except UnicodeDecodeError:
+    try:
+        df = pd.read_csv(CSV_PATH, encoding='cp949')
+    except UnicodeDecodeError:
+        df = pd.read_csv(CSV_PATH, encoding='latin1')
 
-scaler = MinMaxScaler()
+df['seq_id'] = df['file_name'] + "_" + df['view_name']
+
 coord_cols = df.iloc[:, 7:].select_dtypes(include=['number']).columns
-df[coord_cols] = scaler.fit_transform(df[coord_cols])
 
 sequences = []
-labels = []
+exercise_names = []
+binary_labels = []
+strata = []
 
 for seq_id, group in df.groupby('seq_id'):
-    coords_scaled = group[coord_cols].values
-    sequences.append(coords_scaled.tolist())
-    labels.append(group['target_class'].iloc[0]) 
+    coords = group[coord_cols].values
+    sequences.append(coords.tolist())
 
-# 프레임 길이를 60으로 단축
-MAX_FRAMES = 60 
-
-# 패딩 적용
-X = pad_sequences(sequences, maxlen=MAX_FRAMES, padding='post', dtype='float32')
-
-encoder = LabelEncoder()
-y_encoded = encoder.fit_transform(labels)
-y_categorical = to_categorical(y_encoded)
-
-X_train, X_test, y_train, y_test = train_test_split(X, y_categorical, test_size=0.2, random_state=42)
-
-print(f"✅ 학습 데이터 준비 완료! (총 {len(X)}개 영상, {len(encoder.classes_)}개 운동 상태)")
-
-# 4. LSTM 모델 조립
-model = Sequential([
-    Masking(mask_value=0.0, input_shape=(MAX_FRAMES, 48)), 
-    LSTM(32, return_sequences=True),
-    Dropout(0.3),
-    LSTM(16),
-    Dropout(0.3),
-    Dense(len(encoder.classes_), activation='softmax')
-])
-
-optimizer = Adam(learning_rate=0.001)
-model.compile(optimizer=optimizer, loss='categorical_crossentropy', metrics=['accuracy'])
+    exercise_name = group['exercise'].iloc[0]
+    label_name = group['label'].iloc[0]
+    exercise_names.append(exercise_name)
+    binary_labels.append(1.0 if str(label_name).lower() == 'correct' else 0.0)
+    strata.append(exercise_name + "_" + str(label_name))
 
 
-early_stopping = EarlyStopping(monitor='val_loss', patience=5, verbose=1)
-# val_loss가 가장 낮을 때의 모델만 덮어쓰기하여 저장 (save_best_only = True)
-model_checkpoint = ModelCheckpoint(MODEL_PATH, monitor='val_loss', save_best_only=True, verbose=1)
+MAX_FRAMES = 60
 
-# 5. 훈련 시작
-print("🧠 인공지능 훈련을 시작합니다...")
-history = model.fit(
-    X_train, y_train, 
-    epochs=30, 
-    batch_size=32, 
-    validation_data=(X_test, y_test),
-    callbacks=[early_stopping, model_checkpoint]  
+
+X_seq = pad_sequences(
+    sequences,
+    maxlen=MAX_FRAMES,
+    padding='post',
+    truncating='post',
+    dtype='float32'
 )
 
-# 스케일러/인코더 저장
-joblib.dump(scaler, os.path.join(BASE_DIR, "scaler.pkl"))
-joblib.dump(encoder, os.path.join(BASE_DIR, "encoder.pkl")) 
+exercise_encoder = LabelEncoder()
+exercise_encoded = exercise_encoder.fit_transform(exercise_names)
+X_ex = to_categorical(exercise_encoded, num_classes=len(exercise_encoder.classes_)).astype(np.float32)
+y = np.asarray(binary_labels, dtype=np.float32)
+strata = np.asarray(strata)
 
-print(f"🎉 학습 완료! 모델 및 전처리 파일이 저장되었습니다.")
+X_seq_train, X_seq_test, X_ex_train, X_ex_test, y_train, y_test = train_test_split(
+    X_seq,
+    X_ex,
+    y,
+    test_size=0.2,
+    random_state=42,
+    stratify=strata
+)
+
+X_seq_train = normalize_skeleton(X_seq_train)
+X_seq_test = normalize_skeleton(X_seq_test)
+
+num_exercises = len(exercise_encoder.classes_)
+print(
+    f"✅ 학습 데이터 준비 완료! (총 {len(X_seq)}개 영상, "
+    f"{num_exercises}개 운동 종목, 이진 라벨)"
+)
+
+
+sequence_input = Input(shape=(MAX_FRAMES, 48), name='sequence_input')
+x = Masking(mask_value=0.0)(sequence_input)
+x = LSTM(64, return_sequences=True)(x)
+x = Dropout(0.3)(x)
+sequence_features = LSTM(32)(x)
+
+
+exercise_input = Input(shape=(num_exercises,), name='exercise_input')
+
+
+fused = Concatenate()([sequence_features, exercise_input])
+fused = Dense(16, activation='relu')(fused)
+fused = Dropout(0.2)(fused)
+output = Dense(1, activation='sigmoid')(fused)
+
+model = Model(inputs=[sequence_input, exercise_input], outputs=output)
+
+optimizer = Adam(learning_rate=0.001)
+model.compile(optimizer=optimizer, loss='binary_crossentropy', metrics=['accuracy'])
+
+early_stopping = EarlyStopping(monitor='val_loss', patience=5, verbose=1)
+model_checkpoint = ModelCheckpoint(MODEL_PATH, monitor='val_loss', save_best_only=True, verbose=1)
+
+
+print("🧠 인공지능 훈련을 시작합니다...")
+history = model.fit(
+    [X_seq_train, X_ex_train],
+    y_train,
+    epochs=30,
+    batch_size=32,
+    validation_data=([X_seq_test, X_ex_test], y_test),
+    callbacks=[early_stopping, model_checkpoint]
+)
+
+joblib.dump(exercise_encoder, os.path.join(BASE_DIR, "exercise_encoder.pkl"))
+
+print("🎉 학습 완료! 조건부 LSTM 모델과 운동 종목 인코더가 저장되었습니다.")
