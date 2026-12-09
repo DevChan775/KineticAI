@@ -48,7 +48,7 @@ for seq_id, group in df.groupby('seq_id'):
     exercise_name = group['exercise'].iloc[0]
     label_name = group['label'].iloc[0]
     exercise_names.append(exercise_name)
-    binary_labels.append(1.0 if str(label_name).lower() == 'correct' else 0.0)
+    binary_labels.append(float(label_name))
     strata.append(exercise_name + "_" + str(label_name))
 
 
@@ -82,6 +82,7 @@ X_seq_train = normalize_skeleton(X_seq_train)
 X_seq_test = normalize_skeleton(X_seq_test)
 
 num_exercises = len(exercise_encoder.classes_)
+
 print(
     f"✅ 학습 데이터 준비 완료! (총 {len(X_seq)}개 영상, "
     f"{num_exercises}개 운동 종목, 이진 라벨)"
@@ -113,6 +114,8 @@ model_checkpoint = ModelCheckpoint(MODEL_PATH, monitor='val_loss', save_best_onl
 
 
 print("🧠 인공지능 훈련을 시작합니다...")
+print("Train 라벨 분포:", np.unique(y_train, return_counts=True))
+print("Test 라벨 분포:", np.unique(y_test, return_counts=True))
 history = model.fit(
     [X_seq_train, X_ex_train],
     y_train,
