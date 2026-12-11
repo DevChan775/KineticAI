@@ -9,6 +9,7 @@ from keras.optimizers import Adam
 from keras.callbacks import EarlyStopping, ModelCheckpoint
 from sklearn.preprocessing import LabelEncoder
 from sklearn.model_selection import train_test_split
+from sklearn.utils.class_weight import compute_class_weight
 import joblib
 
 try:
@@ -112,6 +113,10 @@ model.compile(optimizer=optimizer, loss='binary_crossentropy', metrics=['accurac
 early_stopping = EarlyStopping(monitor='val_loss', patience=5, verbose=1)
 model_checkpoint = ModelCheckpoint(MODEL_PATH, monitor='val_loss', save_best_only=True, verbose=1)
 
+classes = np.unique(y_train)
+weights = compute_class_weight(class_weight="balanced", classes=classes, y=y_train)
+class_weight_dict = dict(zip(classes, weights))
+
 
 print("🧠 인공지능 훈련을 시작합니다...")
 print("Train 라벨 분포:", np.unique(y_train, return_counts=True))
@@ -122,6 +127,7 @@ history = model.fit(
     epochs=30,
     batch_size=32,
     validation_data=([X_seq_test, X_ex_test], y_test),
+    class_weight=class_weight_dict,
     callbacks=[early_stopping, model_checkpoint]
 )
 
