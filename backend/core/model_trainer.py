@@ -8,7 +8,7 @@ from keras.utils import to_categorical
 from keras.optimizers import Adam
 from keras.callbacks import EarlyStopping, ModelCheckpoint
 from sklearn.preprocessing import LabelEncoder
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.utils.class_weight import compute_class_weight
 import joblib
 
@@ -40,7 +40,9 @@ coord_cols = df.iloc[:, 7:].select_dtypes(include=['number']).columns
 sequences = []
 exercise_names = []
 binary_labels = []
-strata = []
+view_names = []
+strata = [] 
+groups = []
 
 for seq_id, group in df.groupby('seq_id'):
     coords = group[coord_cols].values
@@ -53,7 +55,7 @@ for seq_id, group in df.groupby('seq_id'):
     strata.append(exercise_name + "_" + str(label_name))
 
 
-MAX_FRAMES = 60
+MAX_FRAMES = 45
 
 
 X_seq = pad_sequences(
@@ -69,15 +71,48 @@ exercise_encoded = exercise_encoder.fit_transform(exercise_names)
 X_ex = to_categorical(exercise_encoded, num_classes=len(exercise_encoder.classes_)).astype(np.float32)
 y = np.asarray(binary_labels, dtype=np.float32)
 strata = np.asarray(strata)
+groups = np.asarray(groups)
+exercise_names_arr = np.asarray(exercise_names)
+view_names_arr = np.asarray(view_names)
 
-X_seq_train, X_seq_test, X_ex_train, X_ex_test, y_train, y_test = train_test_split(
-    X_seq,
-    X_ex,
-    y,
-    test_size=0.2,
-    random_state=42,
-    stratify=strata
-)
+sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
+train_idx, test_idx = next(sgkf.split(X_seq, strata, groups=groups))
+
+NEG_TO_POS_RATIO = 3
+rng = np.random.default_rng(42)
+
+train_exercises = exercise_names_arr[train_idx]
+train_views = view_names_arr[train_idx]
+train_y = y[train_idx]
+
+sampled_local_indices = []
+unique_buckets = sorted(set(zip(train_exercises, train_views)))
+    
+for ex_name, v_name in unique_buckets:
+    bucket_mask = (train_exercises == ex_name) & (train_views == v_name)
+    pos_indices = np.where(bucket_mask & (train_y == 1.0))[0]
+    neg_indices = np.where(bucket_mask & (train_y == 0.0))[0]
+
+    n_pos = len(pos_indices)
+    target_neg = min(len(neg_indices), n_pos * NEG_TO_POS_RATIO)
+
+    if target_neg > 0:
+        selected_neg = rng.choice(neg_indices, size=target_neg, replace=False)
+    else:
+        selected_neg = np.array([], dtype=int)
+
+    sampled_local_indices.extend(pos_indices.tolist())
+    sampled_local_indices.extend(selected_neg.tolist())
+    print(f" - {ex_name} | {v_name}: 정자세 {n_pos}개, 오자세 {len(neg_indices)}개 -> {len(selected_neg)}개 추출")
+
+sampled_local_indices = np.asarray(sampled_local_indices, dtype=int)
+rng.shuffle(sampled_local_indices)
+
+final_train_idx = train_idx[sampled_local_indices]
+
+X_seq_train, X_seq_test = X_seq[train_idx], X_seq[test_idx]
+X_ex_train, X_ex_test = X_ex[train_idx], X_ex[test_idx]
+y_train, y_test = y[train_idx], y[test_idx]
 
 X_seq_train = normalize_skeleton(X_seq_train)
 X_seq_test = normalize_skeleton(X_seq_test)
