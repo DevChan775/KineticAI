@@ -221,7 +221,14 @@
       </div>
     </div>
 
+
+
+    
+
     <script>
+
+      // MARK: - UI Elements, State & View Updates  
+
       const EXERCISES = ['풀업', '딥스', '푸쉬업', '플랭크', '사이드 런지'];
       const exerciseRow = document.getElementById('exerciseRow');
       const feedbackMessage = document.getElementById('feedbackMessage');
@@ -291,6 +298,14 @@
         feedbackMessage.textContent = `${selectedExercise} ${normalized}회`;
       }
 
+
+
+
+      // MARK: - Audio & TTS Utilities
+
+      /**
+       * 함수 설명: 메트로놈 삑소리(playClickTone)용 Web Audio API 세팅
+       */
       function ensureAudioContext() {
         const AudioCtor = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtor) return null;
@@ -374,6 +389,10 @@
         window.speechSynthesis.speak(utterance);
       }
 
+
+
+      // MARK: - Metronome & Rep Capture Loop
+
       /**
        * 함수 설명: 메트로놈 1초 간격의 삑소리와 숫자 음성을 순차적으로 실행
        * 
@@ -404,10 +423,11 @@
           if (!isStreaming) return;
           isCollectingRep = false;
           updateCountUi(currentCount);
-          const sampledFrames = resampleTo60Frames(frameBuffer); // frameBuffer: sendFrameToServer에서 수집된 프레임 배열
-          if (sampledFrames.length === 60 && socket && socket.readyState === WebSocket.OPEN) {
+          const sampledFrames = resampleTo45Frames(frameBuffer);
+          if (sampledFrames.length === 45 && socket && socket.readyState === WebSocket.OPEN) {
             socket.send(JSON.stringify({
               rep_number: currentCount,
+              // TODO: 운동 종목에 맞춰서 수정 (현재 푸쉬업으로 고정)
               exercise: selectedExercise === '푸쉬업' ? 'push_up' : selectedExercise,
               frames: sampledFrames
             }));
@@ -463,160 +483,7 @@
         metronomeState.pendingTimeouts.forEach((timeoutId) => clearTimeout(timeoutId));
         metronomeState.pendingTimeouts = [];
 
-        if ('speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-        }
-      }
-      
-      /**
-       * 백엔드 실시간 연결 및 백엔드 데이터를 받아오는 함수
-       */
-      function ensureSocket() {
-        if (socket && socket.readyState === WebSocket.OPEN) return socket;
-
-        socket = new WebSocket('ws://localhost:8000/api/video/ws/video');
-
-        socket.onopen = () => {
-          console.log('백엔드 WebSocket 연결 성공');
-          updateStatus(true);
-        };
-
-        socket.onclose = () => {
-          console.log('백엔드 WebSocket 연결 종료');
-          updateStatus(false);
-          isStreaming = false;
-          toggleBtn.textContent = '촬영 시작';
-          toggleBtn.classList.remove('stop');
-          stopMetronome();
-          stopCamera();
-        };
-
-        socket.onerror = (error) => {
-          console.error('WebSocket 오류:', error);
-          feedbackMessage.textContent = '서버 연결에 실패했습니다. 백엔드가 실행 중인지 확인하세요.';
-          updateStatus(false);
-        };
-
-        // TODO: 일단 프론트에서 백엔드로만 운동 이미지) 보내기 
-        socket.onmessage = (event) => {
-          try {
-            const result = JSON.parse(event.data);
-            if (result.status === 'count' || result.type === 'count' || result.signal === 'COUNT_SUCCESS') {
-              const count = Number(result.count ?? 0);
-              if (Number.isFinite(count) && count >= 0) {
-                updateCountUi(count);
-              }
-            }
-          } catch (error) {
-            console.log('WebSocket 메시지 파싱 실패:', error);
-          }
-        };
-
-        return socket;
-      }
-
-      async function startCamera() {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          feedbackMessage.textContent = '이 브라우저는 웹캠을 지원하지 않습니다.';
-          return false;
-        }
-
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: 'user',
-              // LSTM 데이터 수집을 640 x 360 으로 세팅
-              width: { ideal: 640, max: 640 },
-              height: { ideal: 360, max: 360 },
-              aspectRatio: 1.7777777778
-            },
-            audio: false
-          });
-
-          video.srcObject = stream;
-          await video.play();
-          ensureSocket();
-          isExerciseStarted = false;
-          startFrameLoop();
-          isStreaming = true;
-          toggleBtn.textContent = '촬영 중지';
-          toggleBtn.classList.add('stop');
-          updateBorder('transparent');
-          return true;
-        } catch (error) {
-          console.error('웹캠 접근 실패:', error);
-          feedbackMessage.textContent = '웹캠 권한을 허용해 주세요.';
-          return false;
-        }
-      }
-
-      function stopCamera() {
-        if (frameTimer) {
-          clearInterval(frameTimer);
-          frameTimer = null;
-        }
-
-        stopCountdown();
-
-        if (stream) {
-          stream.getTracks().forEach((track) => track.stop());
-          stream = null;
-        }
-
-        if (video) {
-          video.srcObject = null;
-        }
-
-        isExerciseStarted = false;
-        stopMetronome();
-        frameBuffer = [];
-        isCollectingRep = false;
-        isStreaming = false;
-        countLabel.style.display = 'none';
-        updateBorder('transparent');
-      }
-
-      function resampleTo60Frames(frames) {
-        if (!Array.isArray(frames) || frames.length === 0) return [];
-
-        if (frames.length >= 60) {
-          return Array.from({ length: 60 }, (_, index) =>
-            frames[Math.round(index * (frames.length - 1) / 59)]
-          );
-        }
-
-        const sampled = frames.slice();
-        const lastFrame = frames[frames.length - 1];
-        while (sampled.length < 60) {
-          sampled.push(lastFrame);
-        }
-        return sampled;
-      }
-      
-      /**
-       * 함수 설명: runMetronomeCycle()의 메크로놈 소리에 맞춰 프레임 수집
-       */
-      function sendFrameToServer() {
-        if (!isCollectingRep) return;
-        if (!video || video.readyState < 2) return;
-
-        const canvas = document.createElement('canvas');
-        canvas.width = CAPTURE_WIDTH;
-        canvas.height = CAPTURE_HEIGHT;
-
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(video, 0, 0, CAPTURE_WIDTH, CAPTURE_HEIGHT);
-
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
-        const base64 = dataUrl.split(',')[1];
-        if (!base64) return;
-        frameBuffer.push(base64);
-      }
-      /**
-       * 함수 설명: sendFrameToServer를 33.3ms 마다 호출
-       */ 
-      function startFrameLoop() {
-        frameTimer = setInterval(sendFrameToServer, 1000 / 30);
+        stopSpeechQueue();
       }
 
       function stopSpeechQueue() {
@@ -624,11 +491,14 @@
           window.speechSynthesis.cancel();
         }
       }
+
+
+      // MARK: - Countdown & Guide Flow
+
       /**
        * 함수 설명: 안내 멘트가 끝난 직후 10초 준비 카운트다운을 진행 및
        *           0초가 되는 순간 모아둔 초기 프레임 전송,실시간 분석 시작,메트로놈 가동
        */
-
       function beginCountdownSequence() {
         if (countdownSequenceStarted || !isStreaming) return;
         countdownSequenceStarted = true;
@@ -705,7 +575,6 @@
         stopCountdown();
         countdownSequenceStarted = false;
 
-        // AudioContext 초기화를 미리 준비해 첫 박자가 약해지거나 간격이 줄어드는 문제를 방지
         ensureAudioContext();
 
         if (!(await startCamera())) {
@@ -726,6 +595,198 @@
         speakGuideMessage(guideText);
       }
 
+
+
+
+
+
+      // MARK: - WebSocket, Camera & Frame Capture
+
+      function getStoredJwtToken() {
+        try {
+          return (localStorage.getItem('access_token') || '').trim();
+        } catch (error) {
+          return '';
+        }
+      }
+      
+      /**
+       * 백엔드 실시간 연결 및 백엔드 데이터를 받아오는 함수
+       */
+      function ensureSocket(token = getStoredJwtToken()) {
+        if (socket && socket.readyState === WebSocket.OPEN) return socket;
+
+        if (!token) {
+          feedbackMessage.textContent = '로그인 토큰을 찾을 수 없습니다. 다시 로그인해 주세요.';
+          return null;
+        }
+
+        socket = new WebSocket(`ws://localhost:8000/api/video/ws/video?token=${encodeURIComponent(token)}`);
+
+        socket.onopen = () => {
+          console.log('백엔드 WebSocket 연결 성공');
+          updateStatus(true);
+        };
+
+        socket.onclose = () => {
+          console.log('백엔드 WebSocket 연결 종료');
+          updateStatus(false);
+          isStreaming = false;
+          toggleBtn.textContent = '촬영 시작';
+          toggleBtn.classList.remove('stop');
+          stopMetronome();
+          stopCamera();
+        };
+
+        socket.onerror = (error) => {
+          console.error('WebSocket 오류:', error);
+          feedbackMessage.textContent = '서버 연결에 실패했습니다. 백엔드가 실행 중인지 확인하세요.';
+          updateStatus(false);
+        };
+
+        // TODO: 프론트에서 백엔드로만 운동 이미지) 보내기. 추후 DB를 세팅한 뒤 백엔드에서 프론트로 데이터를 보낼 예정
+        socket.onmessage = (event) => {
+          try {
+            const result = JSON.parse(event.data);
+            if (result.status === 'count' || result.type === 'count' || result.signal === 'COUNT_SUCCESS') {
+              const count = Number(result.count ?? 0);
+              if (Number.isFinite(count) && count >= 0) {
+                updateCountUi(count);
+              }
+            }
+          } catch (error) {
+            console.log('WebSocket 메시지 파싱 실패:', error);
+          }
+        };
+
+        return socket;
+      }
+
+      async function startCamera() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          feedbackMessage.textContent = '이 브라우저는 웹캠을 지원하지 않습니다.';
+          return false;
+        }
+
+       
+        const token = getStoredJwtToken();
+        if (!token) {
+          feedbackMessage.textContent = '로그인 토큰을 찾을 수 없습니다. 다시 로그인해 주세요.';
+          return false;
+        }
+
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: 'user',
+              // LSTM 데이터 수집을 640 x 360 으로 세팅
+              width: { ideal: 640, max: 640 },
+              height: { ideal: 360, max: 360 },
+              aspectRatio: 1.7777777778
+            },
+            audio: false
+          });
+
+          video.srcObject = stream;
+          await video.play();
+          if (!ensureSocket(token)) {
+            stream.getTracks().forEach((track) => track.stop());
+            stream = null;
+            video.srcObject = null;
+            return false;
+          }
+          isExerciseStarted = false;
+          startFrameLoop();
+          isStreaming = true;
+          toggleBtn.textContent = '촬영 중지';
+          toggleBtn.classList.add('stop');
+          updateBorder('transparent');
+          return true;
+        } catch (error) {
+          console.error('웹캠 접근 실패:', error);
+          feedbackMessage.textContent = '웹캠 권한을 허용해 주세요.';
+          return false;
+        }
+      }
+
+      function stopCamera() {
+        if (frameTimer) {
+          clearInterval(frameTimer);
+          frameTimer = null;
+        }
+
+        stopCountdown();
+
+        if (stream) {
+          stream.getTracks().forEach((track) => track.stop());
+          stream = null;
+        }
+
+        if (video) {
+          video.srcObject = null;
+        }
+
+        isExerciseStarted = false;
+        stopMetronome();
+        frameBuffer = [];
+        isCollectingRep = false;
+        isStreaming = false;
+        countLabel.style.display = 'none';
+        updateBorder('transparent');
+      }
+
+      /**
+       * 함수 설명: 수집된 프레임 배열을 LSTM 입력 규격인 45프레임으로 정규화
+       *
+       * 추가 설명: 45개 이상이면 균등 간격 샘플링, 45개 미만이면 마지막 프레임을 복제해 길이를 맞춤
+       */
+      function resampleTo45Frames(frames) {
+        if (!Array.isArray(frames) || frames.length === 0) return [];
+
+        if (frames.length >= 45) {
+          return Array.from({ length: 45 }, (_, index) =>
+            frames[Math.round(index * (frames.length - 1) / 44)]
+          );
+        }
+
+        const sampled = frames.slice();
+        const lastFrame = frames[frames.length - 1];
+        while (sampled.length < 45) {
+          sampled.push(lastFrame);
+        }
+        return sampled;
+      }
+      
+      /**
+       * 함수 설명: runMetronomeCycle()의 메크로놈 소리에 맞춰 프레임 수집
+       */
+      function sendFrameToServer() {
+        if (!isCollectingRep) return;
+        if (!video || video.readyState < 2) return;
+
+        const canvas = document.createElement('canvas');
+        canvas.width = CAPTURE_WIDTH;
+        canvas.height = CAPTURE_HEIGHT;
+
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(video, 0, 0, CAPTURE_WIDTH, CAPTURE_HEIGHT);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+        const base64 = dataUrl.split(',')[1];
+        if (!base64) return;
+        frameBuffer.push(base64);
+      }
+      /**
+       * 함수 설명: sendFrameToServer를 33.3ms 마다 호출
+       */ 
+      function startFrameLoop() {
+        frameTimer = setInterval(sendFrameToServer, 1000 / 30);
+      }
+
+      
+
+      // MARK: - UI Events & Initialization
+      
       function handleToggle() {
         if (isStreaming) {
           stopCamera();
